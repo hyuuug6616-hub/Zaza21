@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kristal Arena 3D</title>
+<meta name="claude:search" content="Kristal Arena 3D is an original browser arena shooter in 3D. Move with a joystick or keys, aim at the nearest bot, fire, and be first to ten kills. Works on phones and desktops.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--fg:#f5f7ff;--panel:rgba(8,12,28,.65);--accent:#7fdcff}
+*,*::before,*::after{box-sizing:inherit}
+html,body{height:100%;margin:0;overflow:hidden;background:#0b1020;color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#hud{position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top,0px) + 10px);display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none;font-weight:600;font-size:14px}
+.panel{background:var(--panel);padding:8px 12px;border-radius:10px}
+#hpbar{width:150px;height:10px;margin-top:6px;background:rgba(255,255,255,.15);border-radius:6px;overflow:hidden}
+#hpfill{height:100%;width:100%;background:linear-gradient(90deg,#ff5d6c,#ffd166);transition:width .15s}
+.pad{position:fixed;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.2)}
+#joy{left:24px}
+#knob{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:rgba(127,220,255,.55);pointer-events:none}
+#fire{right:24px;display:flex;align-items:center;justify-content:center;font-weight:800;letter-spacing:1px;background:rgba(255,93,108,.25);border-color:rgba(255,93,108,.6)}
+#msg{position:fixed;inset:0;display:none;flex-direction:column;gap:14px;align-items:center;justify-content:center;background:rgba(5,8,18,.72);font-size:22px;font-weight:700}
+#msg button{font-size:18px;padding:10px 24px;border:0;border-radius:10px;background:var(--accent);color:#05101f;font-weight:700}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <div class="panel">Sen<div id="hpbar"><div id="hpfill"></div></div></div>
+  <div class="panel" id="score">Eleme: 0 / 10</div>
+</div>
+<div id="joy" class="pad"><div id="knob"></div></div>
+<div id="fire" class="pad">ATEŞ</div>
+<div id="msg"><div id="msgtext"></div><button id="again">Tekrar oyna</button></div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script>
+const MAX_KILLS=10,HALF=22,LIMIT=HALF-1.6,RADIUS=0.9,RANGE=14,RESPAWN=3;
+const PLAYER_SPEED=7,BOT_SPEED=4.2,BULLET_SPEED=18,BULLET_LIFE=1.2;
+const canvas=document.getElementById('c');
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x0b1020);
+scene.fog=new THREE.Fog(0x0b1020,45,90);
+const camera=new THREE.PerspectiveCamera(55,1,0.1,200);
+function resize(){renderer.setSize(innerWidth,innerHeight,false);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();}
+addEventListener('resize',resize);resize();
+scene.add(new THREE.HemisphereLight(0xcfeeff,0x223355,1.0));
+const sun=new THREE.DirectionalLight(0xffffff,0.7);sun.position.set(8,20,6);scene.add(sun);
+
+// Arena
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(HALF*2,HALF*2),new THREE.MeshLambertMaterial({color:0x1b2a48}));
+ground.rotation.x=-Math.PI/2;scene.add(ground);
+const grid=new THREE.GridHelper(HALF*2,HALF*2,0x3b5f92,0x243a60);grid.position.y=0.01;scene.add(grid);
+const wallMat=new THREE.MeshLambertMaterial({color:0x33508a});
+[[0,-HALF,HALF*2,1],[0,HALF,HALF*2,1],[-HALF,0,1,HALF*2],[HALF,0,1,HALF*2]].forEach(([x,z,w,d])=>{
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,1.5,d),wallMat);m.position.set(x,0.75,z);scene.add(m);
+});
+const obstacles=[];
+[[-8,-6,3,3],[8,6,3,3],[0,0,4,1.6],[-11,8,1.6,6],[11,-8,1.6,6],[-4,13,6,1.6],[4,-13,6,1.6],[-16,-2,2,2],[16,2,2,2]].forEach(([x,z,w,d])=>{
+  const h=2.4,m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color:0x3d78b8}));
+  m.position.set(x,h/2,z);scene.add(m);obstacles.push({x,z,hw:w/2,hd:d/2});
+});
+
+// Fighters (index 0 = player, others = bots)
+const COLORS=[0x4ea8ff,0xff6b7a,0xffc857,0xa78bfa];
+const SPAWNS=[[-17,-17],[17,17],[17,-17],[-17,17]];
+const bulletGeo=new THREE.SphereGeometry(0.25,8,6);
+const bulletMats={player:new THREE.MeshBasicMaterial({color:0xbff3ff}),bot:new THREE.MeshBasicMaterial({color:0xff9aa6})};
+function makeFighter(color,isPlayer){
+  const group=new THREE.Group();
+  const bodyMat=new THREE.MeshLambertMaterial({color});
+  const body=new THREE.Mesh(new THREE.CylinderGeometry(0.8,0.9,1.4,18),bodyMat);body.position.y=0.7;
+  const head=new THREE.Mesh(new THREE.SphereGeometry(0.6,16,12),new THREE.MeshLambertMaterial({color:0xffe0bd}));head.position.y=1.9;
+  const nose=new THREE.Mesh(new THREE.BoxGeometry(0.3,0.3,0.3),new THREE.MeshLambertMaterial({color:0x222831}));nose.position.set(0,1.2,0.85);
+  group.add(body,head,nose);scene.add(group);
+  const bar=new THREE.Mesh(new THREE.PlaneGeometry(1.8,0.22),new THREE.MeshBasicMaterial({color:isPlayer?0x6eff8a:0xff8080,depthTest:false}));
+  scene.add(bar);
+  return {group,bodyMat,bar,isPlayer,maxHp:isPlayer?100:60,hp:0,alive:false,respawn:0,cool:0,kills:0,x:0,z:0,face:0,flash:0,aiT:0,goX:0,goZ:0};
+}
+const fighters=COLORS.map((c,i)=>makeFighter(c,i===0));
+const player=fighters[0];
+const bullets=[];
+let over=false;
+
+// Input
+const keys={};
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='Space')e.preventDefault();});
+addEventListener('keyup',e=>{keys[e.code]=false;});
+const stick={x:0,y:0,id:null};
+const joy=document.getElementById('joy'),knob=document.getElementById('knob');
+function joyMove(e){
+  if(e.pointerId!==stick.id)return;
+  const r=joy.getBoundingClientRect(),max=r.width/2-26;
+  let dx=e.clientX-(r.left+r.width/2),dy=e.clientY-(r.top+r.height/2);
+  const len=Math.hypot(dx,dy);if(len>max){dx*=max/len;dy*=max/len;}
+  knob.style.transform=`translate(${dx}px,${dy}px)`;stick.x=dx/max;stick.y=dy/max;
+}
+function joyEnd(e){if(e.pointerId!==stick.id)return;stick.id=null;stick.x=0;stick.y=0;knob.style.transform='';}
+joy.addEventListener('pointerdown',e=>{stick.id=e.pointerId;joy.setPointerCapture(e.pointerId);joyMove(e);});
+joy.addEventListener('pointermove',joyMove);
+joy.addEventListener('pointerup',joyEnd);
+joy.addEventListener('pointercancel',joyEnd);
+let firing=false;
+const fire=document.getElementById('fire');
+fire.addEventListener('pointerdown',e=>{firing=true;fire.setPointerCapture(e.pointerId);});
+fire.addEventListener('pointerup',()=>{firing=false;});
+fire.addEventListener('pointercancel',()=>{firing=false;});
+
+// Game helpers
+function pickSpawn(f){
+  let best=SPAWNS[0],bd=-1;
+  for(const s of SPAWNS){
+    let d=Infinity;
+    for(const o of fighters)if(o!==f&&o.alive)d=Math.min(d,Math.hypot(o.x-s[0],o.z-s[1]));
+    if(d>bd){bd=d;best=s;}
+  }
+  return best;
+}
+function spawn(f){
+  const s=pickSpawn(f);
+  f.x=s[0];f.z=s[1];f.face=0;f.hp=f.maxHp;f.alive=true;f.cool=0;f.aiT=0;
+  f.group.visible=true;f.bar.visible=true;
+}
+function resetGame(){
+  for(const b of bullets)scene.remove(b.mesh);
+  bullets.length=0;
+  fighters.forEach(f=>{f.alive=false;f.kills=0;f.respawn=0;f.hp=0;});
+  fighters.forEach(f=>spawn(f));
+  over=false;document.getElementById('msg').style.display='none';
+}
+document.getElementById('again').addEventListener('click',resetGame);
+function moveFighter(f,dx,dz){
+  f.x+=dx;f.z+=dz;
+  for(const o of obstacles){
+    const cx=Math.min(Math.max(f.x,o.x-o.hw),o.x+o.hw),cz=Math.min(Math.max(f.z,o.z-o.hd),o.z+o.hd);
+    const ex=f.x-cx,ez=f.z-cz,d=Math.hypot(ex,ez);
+    if(d<RADIUS&&d>1e-4){const k=(RADIUS-d)/d;f.x+=ex*k;f.z+=ez*k;}
+  }
+  f.x=Math.min(Math.max(f.x,-LIMIT),LIMIT);f.z=Math.min(Math.max(f.z,-LIMIT),LIMIT);
+}
+function nearestEnemy(f,range){
+  let best=null,bd=range;
+  for(const o of fighters){if(o===f||!o.alive)continue;const d=Math.hypot(o.x-f.x,o.z-f.z);if(d<bd){bd=d;best=o;}}
+  return best;
+}
+function shoot(f,dx,dz){
+  const mesh=new THREE.Mesh(bulletGeo,f.isPlayer?bulletMats.player:bulletMats.bot);
+  const b={mesh,owner:f,x:f.x+dx*1.2,z:f.z+dz*1.2,vx:dx*BULLET_SPEED,vz:dz*BULLET_SPEED,life:BULLET_LIFE,dmg:f.isPlayer?20:8};
+  mesh.position.set(b.x,1.5,b.z);scene.add(mesh);bullets.push(b);
+}
+function endGame(won){
+  over=true;
+  document.getElementById('msgtext').textContent=won?'Kazandın!':'Kaybettin';
+  document.getElementById('msg').style.display='flex';
+}
+function hit(f,dmg,by){
+  if(!f.alive||over)return;
+  f.hp-=dmg;f.flash=0.12;
+  if(f.hp<=0){
+    f.hp=0;f.alive=false;f.respawn=RESPAWN;
+    f.group.visible=false;f.bar.visible=false;
+    by.kills++;
+    if(by.kills>=MAX_KILLS)endGame(by.isPlayer);
+  }
+}
+
+// Per-frame logic
+function updatePlayer(dt){
+  if(!player.alive)return;
+  let ix=stick.x,iz=stick.y;
+  if(keys.KeyA||keys.ArrowLeft)ix-=1;
+  if(keys.KeyD||keys.ArrowRight)ix+=1;
+  if(keys.KeyW||keys.ArrowUp)iz-=1;
+  if(keys.KeyS||keys.ArrowDown)iz+=1;
+  const m=Math.hypot(ix,iz);
+  if(m>1){ix/=m;iz/=m;}
+  if(m>0.05)player.face=Math.atan2(ix,iz);
+  moveFighter(player,ix*PLAYER_SPEED*dt,iz*PLAYER_SPEED*dt);
+  const t=nearestEnemy(player,RANGE);
+  if(t)player.face=Math.atan2(t.x-player.x,t.z-player.z);
+  player.cool-=dt;
+  if((firing||keys.Space)&&player.cool<=0){player.cool=0.45;shoot(player,Math.sin(player.face),Math.cos(player.face));}
+}
+function updateBot(f,dt){
+  if(!f.alive)return;
+  const t=nearestEnemy(f,60);
+  let gx,gz;
+  if(t){
+    const d=Math.hypot(t.x-f.x,t.z-f.z);
+    f.face=Math.atan2(t.x-f.x,t.z-f.z);
+    gx=d>6?t.x:f.x;gz=d>6?t.z:f.z;
+    f.cool-=dt;
+    if(d<13&&f.cool<=0){f.cool=1.2+Math.random()*0.6;const a=f.face+(Math.random()-0.5)*0.25;shoot(f,Math.sin(a),Math.cos(a));}
+  }else{
+    f.aiT-=dt;
+    if(f.aiT<=0){f.aiT=2+Math.random()*2;f.goX=(Math.random()*2-1)*LIMIT;f.goZ=(Math.random()*2-1)*LIMIT;}
+    gx=f.goX;gz=f.goZ;
+  }
+  const dx=gx-f.x,dz=gz-f.z,dist=Math.hypot(dx,dz);
+  if(dist>0.3){const s=Math.min(BOT_SPEED*dt,dist);moveFighter(f,dx/dist*s,dz/dist*s);}
+}
+function updateBullets(dt){
+  for(let i=bullets.length-1;i>=0;i--){
+    const b=bullets[i];
+    b.x+=b.vx*dt;b.z+=b.vz*dt;b.life-=dt;
+    let gone=b.life<=0||Math.abs(b.x)>HALF||Math.abs(b.z)>HALF;
+    if(!gone)for(const o of obstacles)if(Math.abs(b.x-o.x)<o.hw&&Math.abs(b.z-o.z)<o.hd){gone=true;break;}
+    if(!gone)for(const f of fighters){
+      if(f===b.owner||!f.alive)continue;
+      if(Math.hypot(f.x-b.x,f.z-b.z)<1.0){hit(f,b.dmg,b.owner);gone=true;break;}
+    }
+    if(gone){scene.remove(b.mesh);bullets.splice(i,1);}
+    else b.mesh.position.set(b.x,1.5,b.z);
+  }
+}
+function updateRespawn(dt){
+  for(const f of fighters)if(!f.alive){f.respawn-=dt;if(f.respawn<=0)spawn(f);}
+}
+const camGoal=new THREE.Vector3(),lookAt=new THREE.Vector3();
+function updateVisuals(dt){
+  camGoal.set(player.x,13,player.z+12);
+  camera.position.lerp(camGoal,Math.min(1,dt*6));
+  lookAt.set(player.x,1,player.z);camera.lookAt(lookAt);
+  for(const f of fighters){
+    if(!f.alive)continue;
+    f.group.position.set(f.x,0,f.z);f.group.rotation.y=f.face;
+    f.bar.position.set(f.x,3.3,f.z);f.bar.quaternion.copy(camera.quaternion);
+    f.bar.scale.x=Math.max(0.001,f.hp/f.maxHp);
+    if(f.flash>0){f.flash-=dt;f.bodyMat.emissive.setHex(f.flash>0?0x775555:0);}
+  }
+}
+const hpfill=document.getElementById('hpfill'),score=document.getElementById('score');
+function updateHUD(){
+  hpfill.style.width=(Math.max(0,player.hp)/player.maxHp*100)+'%';
+  score.textContent='Eleme: '+player.kills+' / '+MAX_KILLS;
+}
+
+// Start
+resetGame();
+camera.position.set(player.x,13,player.z+12);
+let last=performance.now();
+(function frame(now){
+  const dt=Math.min(0.05,(now-last)/1000);last=now;
+  if(!over){
+    updatePlayer(dt);
+    for(let i=1;i<fighters.length;i++)updateBot(fighters[i],dt);
+    updateBullets(dt);
+    updateRespawn(dt);
+  }
+  updateVisuals(dt);
+  updateHUD();
+  renderer.render(scene,camera);
+  requestAnimationFrame(frame);
+})(last);
+</script>
+</body>
+</html>
